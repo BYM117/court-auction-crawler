@@ -21,7 +21,9 @@ BRACKET_RE = re.compile(r"\[([^\]]+)]")
 PAREN_RE = re.compile(r"\(([^)]*)\)")
 MONEY_RE = re.compile(r"[\d,]+")
 PERCENT_RE = re.compile(r"\((\d+(?:\.\d+)?)%\)")
-AREA_RE = re.compile(r"([\d,.]+)\s*㎡")
+# 법원 오타 '334..85㎡' 를 [\d,.]+ 가 통째로 집어 float() 가 터졌고, 그 한 건이 웹 푸시 전체를
+# 이틀 멈췄다(2026-11-06~08). 숫자로 시작·끝나게 잡고 겹친 점은 _sqm 이 하나로 줄인다.
+AREA_RE = re.compile(r"(\d[\d,]*(?:\.+\d+)?)\s*㎡")
 FAIL_COUNT_RE = re.compile(r"유찰\s*(\d+)")
 LOT_NUMBER_RE = re.compile(r"(?:산\s*)?\d+(?:-\d+)?")
 
@@ -949,14 +951,18 @@ def find_unit_part(value: str, suffix: str) -> str:
     return ""
 
 
+def _sqm(value: str) -> float:
+    return float(re.sub(r"\.+", ".", value.replace(",", "")))
+
+
 def parse_area_info(address_info: dict[str, Any]) -> dict[str, Any]:
     detail = str(address_info.get("detail") or "")
     raw = str(address_info.get("raw") or "")
     area_text = detail or raw
-    values = [float(value.replace(",", "")) for value in AREA_RE.findall(area_text)]
-    land_values = [float(value.replace(",", "")) for value in AREA_RE.findall(detail) if "토지" in detail[: detail.find(value) + len(value) + 2]]
+    values = [_sqm(value) for value in AREA_RE.findall(area_text)]
+    land_values = [_sqm(value) for value in AREA_RE.findall(detail) if "토지" in detail[: detail.find(value) + len(value) + 2]]
     building_values = [
-        float(value.replace(",", ""))
+        _sqm(value)
         for value in AREA_RE.findall(detail)
         if any(word in detail[: detail.find(value) + len(value) + 2] for word in ("건물", "집합건물", "층", "구조"))
     ]

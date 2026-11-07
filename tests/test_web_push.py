@@ -22,6 +22,13 @@ from court_auction_crawler.web_push import (
 )
 
 
+class AreaTypoTests(unittest.TestCase):
+    def test_double_dot_area_does_not_break_push(self):
+        # 울산 2025타경404 주소의 법원 오타. 전에는 float('334..85') 로 웹 푸시 전체가 멈췄다.
+        info = enrichment.parse_area_info({"detail": "건물 1층 350㎡ 2층 334..85㎡ 3층 350㎡"})
+        self.assertEqual(info["total_sqm"], 1034.85)
+
+
 class ObjectKeyTests(unittest.TestCase):
     def test_item_key_is_hashed_so_korean_and_colons_never_reach_storage(self):
         key = item_object_key("auction:서울중앙지방법원:2026타경100:1")
