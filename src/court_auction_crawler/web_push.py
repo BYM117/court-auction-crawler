@@ -232,9 +232,19 @@ class PushSummary:
 
 
 def _snapshot_page(store: AuctionStore, **filters: Any) -> list[dict[str, Any]]:
+    # 한 줄의 예외가 스냅샷 넷과 그 뒤 물건·사진까지 멈췄다(2026-11-06~08, 면적 오타 하나로 이틀).
+    # 그 줄만 빼고, 뺀 수와 첫 키를 로그에 남긴다 — 조용히 빠지면 함정 ④다.
     요율 = _reduction_rates(store)
-    return [public_auction_summary({**row, "court_reduction_rate": 요율.get(row.get("court", ""))})
-            for row in store.iter_public_rows(**filters)]
+    out: list[dict[str, Any]] = []
+    빠짐: list[str] = []
+    for row in store.iter_public_rows(**filters):
+        try:
+            out.append(public_auction_summary({**row, "court_reduction_rate": 요율.get(row.get("court", ""))}))
+        except Exception as exc:  # noqa: BLE001
+            빠짐.append(f"{row.get('item_key')}: {str(exc)[:80]}")
+    if 빠짐:
+        print(f"!! 스냅샷에서 뺀 물건 {len(빠짐)}건 ({filters}) — 처음: {빠짐[0]}", flush=True)
+    return out
 
 
 _요율캐시: dict[str, dict[str, int]] = {}

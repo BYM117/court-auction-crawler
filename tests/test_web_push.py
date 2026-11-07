@@ -185,6 +185,16 @@ class PushPipelineTests(unittest.TestCase):
         self.assertEqual(payload["total"], 1)
         self.assertEqual(payload["items"][0]["id"], self.item_key)
 
+    def test_one_bad_row_does_not_stop_the_push(self):
+        # 11-06~08: 물건 하나의 예외가 스냅샷 넷과 물건·사진 올리기까지 이틀 멈췄다.
+        self.store.update_coordinates(self.item_key, lat=37.5, lng=127.0, pnu="1114010300")
+        with mock.patch("court_auction_crawler.web_push.public_auction_summary", side_effect=ValueError("bad")):
+            summary = push_once(self.store, self.uploader, skip_assets=True)
+        payload = json.loads(gzip.decompress((self.dest / SNAPSHOT_KEY).read_bytes()).decode("utf-8"))
+
+        self.assertEqual(payload["total"], 0)
+        self.assertEqual(summary.items_pushed, 1)
+
     def test_snapshot_carries_building_purpose_and_land_use_zone(self):
         # 지도는 뷰포트마다 수천 건을 그려서 물건별 상세를 부를 수 없다. 이 값들이
         # 목록에서 빠지면 법원이 '상가,오피스텔,근린시설'로만 공개한 물건의 용도를

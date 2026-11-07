@@ -384,11 +384,14 @@ MERGED_SIDO = (
 
 # 행정구역 개편으로 이름이 바뀌거나 갈라져 나온 시군구. 법원경매정보는 옛 이름을
 # 그대로 준다. 같은 '서구'·'남구'가 여러 시도에 있으므로 반드시 시도와 짝지어 판단한다.
-# 인천 서구는 일부만 검단구로 갈라져 나가서 옛 이름도 그대로 시도해야 한다.
+# 갈라진 곳은 새 이름을 다 던진다 — 인천 2026-07 개편: 서구 → 서해구·검단구, 중구 → 제물포구(내륙)·
+# 영종구, 동구 → 제물포구. 서해구·제물포구가 빠져 있어 인천 구도심 약 500건이 대략 위치에 머물렀다(11-08).
+# 갈라진 경우 옛 이름이 여전히 맞는 물건도 있어 원본도 그대로 시도한다.
 RENAMED_SIGUNGU = {
-    ("인천", "남구"): "미추홀구",
-    ("인천", "서구"): "검단구",
-    ("인천", "중구"): "영종구",
+    ("인천", "남구"): ("미추홀구",),
+    ("인천", "서구"): ("서해구", "검단구"),
+    ("인천", "중구"): ("제물포구", "영종구"),
+    ("인천", "동구"): ("제물포구",),
 }
 
 
@@ -412,15 +415,13 @@ def apply_dropped_eup_myeon(address: str) -> str:
     return ""
 
 
-def apply_renamed_sigungu(address: str) -> str:
-    """옛 시군구명을 새 이름으로 바꾼다. 해당 없으면 빈 문자열."""
+def apply_renamed_sigungu(address: str) -> list[str]:
+    """옛 시군구명을 새 이름(들)로 바꾼다. 해당 없으면 빈 목록."""
     parts = str(address or "").split()
     if len(parts) < 3:
-        return ""
-    renamed = RENAMED_SIGUNGU.get((normalize_sido(parts[0]), parts[1]))
-    if not renamed:
-        return ""
-    return " ".join([parts[0], renamed, *parts[2:]])
+        return []
+    return [" ".join([parts[0], renamed, *parts[2:]])
+            for renamed in RENAMED_SIGUNGU.get((normalize_sido(parts[0]), parts[1]), ())]
 
 
 def apply_swapped_eup_myeon(address: str) -> str:
@@ -477,10 +478,9 @@ def _candidate_queries(address: str) -> list[str]:
         if dropped:
             candidates.append(dropped)
     # 옛 시군구명은 원본 뒤에 둔다. 갈라져 나간 경우 옛 이름이 여전히 맞는 물건이 있다.
-    for value in (normalized, without_paren):
-        renamed = apply_renamed_sigungu(value)
-        if renamed:
-            candidates.append(renamed)
+    # 괄호 뺀 쪽을 먼저 — 새 이름이 둘이면 후보 상한(4)에 괄호 붙은 쪽만 남는다.
+    for value in (without_paren, normalized):
+        candidates.extend(apply_renamed_sigungu(value))
 
     for value in (merged, merged_wp, normalized, without_paren):
         road_core = _extract_road_core(value)

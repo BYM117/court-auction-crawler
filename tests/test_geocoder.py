@@ -14,6 +14,16 @@ from court_auction_crawler.geocoder import (
 )
 
 
+class IncheonSplitTests(unittest.TestCase):
+    def test_split_districts_try_every_new_name(self):
+        # 인천 2026-07 개편. 서해구·제물포구가 없어 구도심 약 500건이 대략 위치였다(11-08).
+        self.assertIn("인천광역시 서해구 가좌동 123-4", _candidate_queries("인천광역시 서구 가좌동 123-4")[:4])
+        queries = _candidate_queries("인천광역시 중구 항동7가 1-2 (항동7가)")[:4]
+        self.assertIn("인천광역시 제물포구 항동7가 1-2", queries)
+        self.assertIn("인천광역시 영종구 항동7가 1-2", queries)
+        self.assertIn("인천광역시 제물포구 송림동 10", _candidate_queries("인천광역시 동구 송림동 10")[:4])
+
+
 class GeocoderTests(unittest.TestCase):
     def test_candidate_queries_keep_specific_road_address(self):
         candidates = _candidate_queries(

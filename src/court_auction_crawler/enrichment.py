@@ -19,11 +19,11 @@ from .common import TERMINAL_STATUS_KEYWORDS, asset_object_name
 
 BRACKET_RE = re.compile(r"\[([^\]]+)]")
 PAREN_RE = re.compile(r"\(([^)]*)\)")
-MONEY_RE = re.compile(r"[\d,]+")
+MONEY_RE = re.compile(r"\d[\d,]*")  # 숫자로 시작 — 쉼표만 잡히면 int('') 로 터진다
 PERCENT_RE = re.compile(r"\((\d+(?:\.\d+)?)%\)")
 # 법원 오타 '334..85㎡' 를 [\d,.]+ 가 통째로 집어 float() 가 터졌고, 그 한 건이 웹 푸시 전체를
 # 이틀 멈췄다(2026-11-06~08). 숫자로 시작·끝나게 잡고 겹친 점은 _sqm 이 하나로 줄인다.
-AREA_RE = re.compile(r"(\d[\d,]*(?:\.+\d+)?)\s*㎡")
+AREA_RE = re.compile(r"(\d[\d,]*(?:\.+\d*)?|\.\d+)\s*㎡")
 FAIL_COUNT_RE = re.compile(r"유찰\s*(\d+)")
 LOT_NUMBER_RE = re.compile(r"(?:산\s*)?\d+(?:-\d+)?")
 
