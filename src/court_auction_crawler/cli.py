@@ -1122,7 +1122,7 @@ def run_collect_loop(
     push_concurrency: int = 12,
 ) -> int:
     """목록 수집 상시 데몬. collector.enabled가 켜져 있을 때만 수집하고,
-    정해진 시각(COLLECT_RUN_AT_KST)에 출발하며 24시간마다 full 로 돈다. 연속 실패가 쌓이면
+    정해진 시각(COLLECT_RUN_AT_KST)에 출발하며 하루 한 번 같은 칸에서 full 로 돈다. 연속 실패가 쌓이면
     프로세스를 종료해 launchd가 깨끗하게 되살린다(맥 잠자기 후 좀비 방어)."""
     controller = CollectorControlRunner(store)
 
@@ -1190,7 +1190,7 @@ def run_collect_loop(
                 run_collect_cycle(store, options, geocode_limit=geocode_limit)
                 consecutive_failures = 0
                 if run_kind == "full":
-                    controller.record_full_run()
+                    controller.record_full_run(cycle_started.timestamp())
                 if push_dest:
                     # 수집·보강이 끝난 뒤에 올려야 이번 사이클의 변경분이 함께 나간다.
                     push_once()

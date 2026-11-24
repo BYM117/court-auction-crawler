@@ -119,7 +119,8 @@ class CollectorControlRunner:
         full_current_days_before: int = 0,
         full_current_days_ahead: int = 13,
         full_scheduled_days_ahead: int = 180,
-        full_interval_seconds: int = 86_400,
+        # 하루(24시간)가 아니라 23시간이다 — 출발이 2~3분씩 흔들려 24시간이면 같은 칸이 '몇 초 모자라' 다음 칸으로 밀린다.
+        full_interval_seconds: int = 82_800,
     ) -> None:
         self.store = store
         self.interval_seconds = max(interval_seconds, 300)
@@ -211,8 +212,10 @@ class CollectorControlRunner:
             return "full"
         return "quick"
 
-    def record_full_run(self) -> None:
-        self.last_full_path.write_text(str(time.time()), encoding="utf-8")
+    def record_full_run(self, started_at: float) -> None:
+        """full 이 **출발한** 시각을 적는다. 끝난 시각을 적던 때는 회차 길이(1.5~3시간)만큼 날마다 밀려
+        나흘에 세 번밖에 못 돌았다(11-15~24). 호출은 회차가 성공한 뒤에 한다."""
+        self.last_full_path.write_text(str(started_at), encoding="utf-8")
 
     def next_run_at(self, started_at: datetime) -> datetime:
         """이번 회차가 출발한 뒤 첫 정해진 시각. 회차가 길어져 그 시각을 넘겼으면 호출자가

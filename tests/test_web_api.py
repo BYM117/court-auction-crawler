@@ -336,6 +336,22 @@ class WebApiTests(unittest.TestCase):
         # UTC 로 들어와도 KST 로 계산한다
         self.assertEqual(runner.next_run_at(datetime(2026, 9, 29, 17, 30, tzinfo=timezone.utc)), at(9, 30, 8, 0))
 
+    def test_full_runs_once_a_day_at_the_same_slot(self):
+        from unittest import mock
+
+        runner = CollectorControlRunner(self.store)
+        day = 86_400
+        kind_at = lambda now: mock.patch("court_auction_crawler.runners.time.time", return_value=now)  # noqa: E731
+        start = 1_795_000_000.0  # full 이 출발한 시각(02:32:53 이라 치자)
+        runner.record_full_run(start)
+        for later, expected in [
+            (5.5 * 3600, "quick"),  # 같은 날 08:00
+            (10 * 3600, "quick"),  # 같은 날 12:30
+            (day - 180, "full"),  # 이튿날 같은 칸 — 전날보다 3분 일찍 출발해도 full
+        ]:
+            with kind_at(start + later):
+                self.assertEqual(runner.next_run_kind(), expected)
+
     def test_collect_log_status_treats_waiting_cycle_as_idle(self):
         log_path = Path(self.tmp.name) / "collect-all.log"
         err_path = Path(self.tmp.name) / "collect-all.err.log"
