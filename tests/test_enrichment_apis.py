@@ -11,7 +11,7 @@ from court_auction_crawler.building_registry import (
 )
 from court_auction_crawler.common import RateLimitError, is_rate_limited
 from court_auction_crawler.land_use import pick_primary_zone
-from court_auction_crawler.official_price import _pick_apart_unit
+from court_auction_crawler.official_price import _parse_unit_from_address, _pick_apart_unit
 from court_auction_crawler import transactions as tx_mod
 from court_auction_crawler.transactions import (
     _building_name,
@@ -103,18 +103,69 @@ class RateLimitTests(unittest.TestCase):
         finally:
             bld_mod.urlopen = original
 
-    def test_request_bld_other_http_error_returns_empty(self):
+    def test_request_bld_other_http_error_is_error_not_miss(self):
+        # 서버 오류를 [] 로 삼키면 '건물 없음(miss)' 으로 저장돼 장애가 0건으로 숨는다.
         def boom(*a, **k):
             raise HTTPError("u", 500, "Server Error", {}, None)
 
         original = bld_mod.urlopen
         bld_mod.urlopen = boom
         try:
-            self.assertEqual(
-                _request_bld("key", "getBrTitleInfo", "11680", "10800", "0947", "0000"), []
-            )
+            with self.assertRaises(HTTPError):
+                _request_bld("key", "getBrTitleInfo", "11680", "10800", "0947", "0000")
         finally:
             bld_mod.urlopen = original
+
+
+class _Body:
+    def __init__(self, text):
+        self.text = text
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.text.encode("utf-8")
+
+
+class 건축물대장_산번지와_오류Tests(unittest.TestCase):
+    def _call(self, body, pnu="4183031021200120000"):
+        urls = []
+
+        def fake(request, **kwargs):
+            urls.append(request.full_url)
+            return _Body(body)
+
+        original_open, original_env = bld_mod.urlopen, bld_mod.env_value
+        bld_mod.urlopen = fake
+        bld_mod.env_value = lambda name: "key" if name == "PUBLIC_DATA_SERVICE_KEY" else ""
+        try:
+            return bld_mod.fetch_building_registry(pnu), urls
+        finally:
+            bld_mod.urlopen, bld_mod.env_value = original_open, original_env
+
+    def test_산번지는_platGbCd_1로_묻는다(self):
+        # PNU 11번째 자리 '2' = 산. 안 보내면 같은 번지 일반 필지의 건물이 임야에 붙는다.
+        없음 = ('{"response":{"header":{"resultCode":"00","resultMsg":"NORMAL SERVICE"},'
+              '"body":{"items":"","totalCount":"0"}}}')
+        reg, urls = self._call(없음)
+        self.assertIsNone(reg)
+        self.assertTrue(urls and all("platGbCd=1" in u for u in urls), urls)
+        _, urls = self._call(없음, pnu="4183031021100120000")
+        self.assertTrue(urls and all("platGbCd=0" in u for u in urls), urls)
+
+    def test_거절_응답은_없음이_아니라_오류다(self):
+        # 키 미등록 등 게이트웨이 거절은 _type=json 이어도 XML 로 온다.
+        거절 = ("<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR</errMsg>"
+              "<returnAuthMsg>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</returnAuthMsg>"
+              "<returnReasonCode>30</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>")
+        with self.assertRaises(ValueError):
+            self._call(거절)
+        with self.assertRaises(RuntimeError):
+            self._call('{"response":{"header":{"resultCode":"10","resultMsg":"잘못된 요청 파라메터"}}}')
 
 
 class TransactionClassifyTests(unittest.TestCase):
@@ -124,6 +175,17 @@ class TransactionClassifyTests(unittest.TestCase):
         self.assertEqual(classify_transaction_kind("다세대주택", ""), "villa")
         self.assertEqual(classify_transaction_kind("대지", "토지 임야"), "land")
         self.assertEqual(classify_transaction_kind("기타", ""), "")
+
+    def test_쉼표_라벨은_오피스텔이라는_뜻이_아니다(self):
+        # '상가,오피스텔,근린시설' 은 검색 그룹 라벨이다. 라벨만 보고 오피스텔 API 를 부르면
+        # 근린시설·공장에 오피스텔 시세가 붙는다. 주소에 오피스텔이 있을 때만 오피스텔이다.
+        라벨 = "상가,오피스텔,근린시설"
+        self.assertEqual(
+            classify_transaction_kind(라벨, "경기도 화성시 향남읍 상신리 912 1층 101호"), "commercial")
+        self.assertEqual(
+            classify_transaction_kind(라벨, "서울특별시 강남구 테헤란로 1 (역삼동,역삼오피스텔) 5층 501호"),
+            "officetel")
+        self.assertEqual(classify_transaction_kind("오피스텔", "서울특별시 강남구 역삼동 1"), "officetel")
 
     def test_building_name_extracts_complex_from_parentheses(self):
         addr = "서울특별시 관악구 남부순환로234길 57-10 (봉천동,샤롯캐슬) [집합건물 29.28㎡]"
@@ -193,6 +255,32 @@ class 필지매칭Tests(unittest.TestCase):
         이름, 수준 = self._collect(None)
         self.assertEqual(수준, "sigungu")
         self.assertEqual(len(이름), 3)
+
+    def test_읍면은_umdNm이_읍면_리로_온다(self):
+        # 국토부는 읍·면 지역 법정동을 '양평읍 양근리' 로 준다. '양근리' 만 대면 0건이었다.
+        # 리 이름은 면마다 겹치므로(용문면 양근리) 읍·면까지 댄다.
+        행 = [
+            {"umdNm": "양평읍 양근리", "jibun": "123", "mhouseNm": "그필지",
+             "dealAmount": "20,000", "dealYear": "2026", "dealMonth": "7", "dealDay": "1"},
+            {"umdNm": "양평읍 양근리", "jibun": "45", "mhouseNm": "같은리",
+             "dealAmount": "21,000", "dealYear": "2026", "dealMonth": "7", "dealDay": "2"},
+            {"umdNm": "용문면 양근리", "jibun": "123", "mhouseNm": "남의면",
+             "dealAmount": "9,000", "dealYear": "2026", "dealMonth": "7", "dealDay": "3"},
+        ]
+        필지 = tx_mod.parcel_key("경기도 양평군 양평읍 양근리 123")
+        self.assertEqual(필지, ("양평읍 양근리", "123"))
+
+        def collect(parcel):
+            rows, level = tx_mod._collect(
+                "key", "op", "41830", ["202607"], "", ("mhouseNm",),
+                cache={("op", "41830", "202607"): list(행)}, parcel=parcel)
+            return [r["mhouseNm"] for r in rows], level
+
+        self.assertEqual(collect(필지), (["그필지"], "parcel"))
+        self.assertEqual(collect(("양평읍 양근리", "999")), (["그필지", "같은리"], "dong"))
+        # 응답이 읍·면 없이 '양근리' 만 줘도 리끼리는 맞춘다.
+        self.assertTrue(tx_mod._same_dong("양근리", "양평읍 양근리"))
+        self.assertFalse(tx_mod._same_dong("용문면 양근리", "양평읍 양근리"))
 
     def test_괄호_밖_단지명도_뽑는다(self):
         # 법원 주소의 절반이 지번 형식이라 괄호만 보면 13%밖에 못 뽑았다
@@ -327,6 +415,28 @@ class OfficialPriceUnitTests(unittest.TestCase):
 
     def test_no_ho_means_no_match(self):
         self.assertIsNone(_pick_apart_unit(self.ROWS, "101동", ""))
+
+    def test_글자_동은_글자로_가른다(self):
+        # 숫자만 대면 '가동'·'나동' 이 둘 다 '' 라 나동 101호에 가동 값이 붙었다.
+        rows = [
+            {"dongNm": "가동", "hoNm": "101", "pblntfPc": "100000000"},
+            {"dongNm": "나동", "hoNm": "101", "pblntfPc": "200000000"},
+        ]
+        dong, ho = _parse_unit_from_address("서울특별시 강북구 수유동 1-2 한빛빌라 나동 1층101호")
+        self.assertEqual(dong, "나")
+        self.assertEqual(_pick_apart_unit(rows, dong, ho)["pblntfPc"], "200000000")
+
+    def test_지하_호는_지상_같은_번호와_가른다(self):
+        # 숫자만 대면 지하 'B101' 과 지상 '101' 이 같아져 먼저 온 것을 집는다.
+        rows = [
+            {"dongNm": "", "hoNm": "101", "pblntfPc": "150000000"},
+            {"dongNm": "", "hoNm": "B101", "pblntfPc": "60000000"},
+        ]
+        rows_b_first = list(reversed(rows))
+        dong, ho = _parse_unit_from_address("서울특별시 강북구 수유동 1-2 한빛빌라 지하층 비101호")
+        self.assertEqual(_pick_apart_unit(rows, dong, ho)["pblntfPc"], "60000000")
+        dong, ho = _parse_unit_from_address("서울특별시 강북구 수유동 1-2 한빛빌라 1층 101호")
+        self.assertEqual(_pick_apart_unit(rows_b_first, dong, ho)["pblntfPc"], "150000000")
 
 
 if __name__ == "__main__":

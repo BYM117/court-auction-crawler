@@ -140,8 +140,10 @@ def _pick_apart_unit(rows: list[dict[str, Any]], dong: str, ho: str) -> dict[str
     ho_matches = [r for r in rows if _digits(r.get("hoNm")) == _digits(ho)]
     if not ho_matches:
         return None
+    # 숫자만 대면 지하 'B101' 과 지상 '101' 이 같아진다. 둘 다 있으면 지하 여부로 가른다.
+    ho_matches = [r for r in ho_matches if _basement(r.get("hoNm")) == _basement(ho)] or ho_matches
     if dong:
-        dong_matches = [r for r in ho_matches if _digits(r.get("dongNm")) == _digits(dong)]
+        dong_matches = [r for r in ho_matches if _dong_key(r.get("dongNm")) == _dong_key(dong)]
         if dong_matches:
             return dong_matches[0]
         return ho_matches[0] if len(ho_matches) == 1 else None
@@ -157,6 +159,9 @@ def _parse_unit_from_address(address: str) -> tuple[str, str]:
     ho_matches = HO_RE.findall(text)
     if ho_matches:
         ho = ho_matches[-1]
+        # '비101호'·'B101호'·'지하1층 101호' — HO_RE 는 숫자만 잡으므로 지하 표시는 따로 붙인다.
+        if re.search(r"지하|지\d+층|(?<![A-Za-z가-힣])(?:B|비)\s*\d+호", text, re.I):
+            ho = f"B{ho}"
     dong = ""
     digit_dong = DIGIT_DONG_RE.findall(text)
     if digit_dong:
@@ -216,6 +221,15 @@ def _num(value: Any) -> float:
 
 def _digits(value: Any) -> str:
     return re.sub(r"\D", "", str(value or ""))
+
+
+def _dong_key(value: Any) -> str:
+    """'제101동'·'101' → '101', '나동'·'나' → '나'. 숫자만 대면 '가동'·'나동' 이 둘 다 '' 라 같아졌다."""
+    return _digits(value) or _norm(value)
+
+
+def _basement(value: Any) -> bool:
+    return bool(re.match(r"\s*(?:B|비|지하?)\s*\d", str(value or ""), re.I))
 
 
 def _norm(value: Any) -> str:

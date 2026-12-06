@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from typing import Any
-from urllib.error import URLError, HTTPError
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -55,9 +55,12 @@ def fetch_building_registry(pnu: str, category: str = "") -> BuildingRegistry | 
     if not key or parts is None:
         return None
     sigungu, bjdong, bun, ji = parts
+    # PNU 11번째 자리 '2' 가 산 번지다(대장은 platGbCd 1). 안 보내면 대장이 같은 번지의
+    # 일반 필지 건물을 돌려줘, 임야에 남의 건물이 붙었다(활성 산 번지 120건 중 104건이 토지, 11-25).
+    plat_gb = "1" if str(pnu)[10] == "2" else "0"
 
-    recap = _pick_recap(_request_bld(key, "getBrRecapTitleInfo", sigungu, bjdong, bun, ji))
-    title = _pick_title(_request_bld(key, "getBrTitleInfo", sigungu, bjdong, bun, ji))
+    recap = _pick_recap(_request_bld(key, "getBrRecapTitleInfo", sigungu, bjdong, bun, ji, plat_gb=plat_gb))
+    title = _pick_title(_request_bld(key, "getBrTitleInfo", sigungu, bjdong, bun, ji, plat_gb=plat_gb))
     if recap is None and title is None:
         return None
 
@@ -116,11 +119,19 @@ def _request_bld(
     bun: str,
     ji: str,
     num_rows: int = 30,
+    *,
+    plat_gb: str = "0",
 ) -> list[dict[str, Any]]:
+    """대장 한 쪽. 정말 없으면 [] 이고, 거절·고장은 예외로 올린다.
+
+    예전에는 HTTP 오류·시간초과·오류 응답을 전부 [] 로 돌려 '건물 없음(miss)' 으로 저장했다.
+    '없음' 과 '못 물어봄' 을 섞으면 장애가 0건으로 숨는다(함정 ④, `geocoder.vworld_ned_get` 과 같은 이유).
+    호출자(`cli.run_enrich_buildings`)는 예외를 status='error' 로 센다."""
     params = {
         "serviceKey": key,
         "sigunguCd": sigungu,
         "bjdongCd": bjdong,
+        "platGbCd": plat_gb,
         "bun": bun,
         "ji": ji,
         "numOfRows": str(num_rows),
@@ -136,16 +147,19 @@ def _request_bld(
     except HTTPError as exc:
         if exc.code == 429:  # 일일 트래픽 한도 초과는 429로 온다
             raise RateLimitError("건축물대장 일일 한도 초과(HTTP 429)") from exc
-        return []
-    except (TimeoutError, OSError, URLError):
-        return []
+        raise
     if is_rate_limited(raw):
         raise RateLimitError("건축물대장 일일 한도 초과")
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        return []
-    body = (payload.get("response") or {}).get("body") or {}
+    # 게이트웨이 거절(키 미등록 등)은 _type=json 이어도 XML 로 와서 여기서 터진다 — 오류다.
+    payload = json.loads(raw)
+    response_part = payload.get("response") if isinstance(payload, dict) else None
+    if not isinstance(response_part, dict):
+        raise RuntimeError(f"건축물대장 응답 모양이 다르다: {raw[:200]}")
+    header = response_part.get("header") or {}
+    code = str(header.get("resultCode") or "00")
+    if code not in ("00", "03"):  # 03 = NODATA, 진짜 없음
+        raise RuntimeError(f"건축물대장 거절 {code}: {header.get('resultMsg', '')}")
+    body = response_part.get("body") or {}
     items = body.get("items") or {}
     if not isinstance(items, dict):
         return []

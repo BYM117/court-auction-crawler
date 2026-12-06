@@ -61,7 +61,11 @@ def classify_transaction_kind(category: str, address: str = "") -> str:
     text = f"{category} {address}"
     if re.search(r"아파트", text):
         return "apart"
-    if "오피스텔" in text:
+    # 법원 '용도' 의 쉼표 라벨('상가,오피스텔,근린시설')은 '이 셋 중 하나' 라는 검색 그룹이지
+    # 오피스텔이라는 뜻이 아니다(`enrichment.infer_property_type` 과 같은 규칙). 라벨만 보고
+    # 오피스텔 API 를 불러 근린시설·공장·숙박에 오피스텔 시세가 붙었다(활성 2,951건, 11-25).
+    # 라벨이면 주소에 '오피스텔' 이 있을 때만 오피스텔로, 아니면 아래 상업용으로 간다.
+    if "오피스텔" in (address if "," in category else text):
         return "officetel"
     if re.search(r"다세대|연립|빌라", text):
         return "villa"
@@ -164,7 +168,7 @@ def _collect(
     if parcel:
         # 필지도 이름도 못 맞췄으면 적어도 **같은 동**으로는 좁힌다. 응답에 이미
         # `umdNm`이 있어 추가 호출이 없다.
-        같은동 = [r for r in rows if _text(r.get("umdNm")) == parcel[0]]
+        같은동 = [r for r in rows if _same_dong(r.get("umdNm"), parcel[0])]
         if 같은동:
             return 같은동, "dong"
     return rows, "sigungu"
@@ -253,7 +257,9 @@ def _recent_months(months: int) -> list[str]:
     return result
 
 
-_PARCEL_RE = re.compile(r"([가-힣]+(?:동|리|가))\s+(산\s*)?(\d+)(?:-(\d+))?")
+# 읍·면 지역은 법정동이 '리' 이고, 국토부 `umdNm` 은 그 앞에 읍·면을 붙여 '양평읍 양근리' 로 준다.
+# 예전에는 '양근리' 만 뽑아 통째로 비교해 읍·면 물건 7,632건이 필지·동 매칭 0건이었다(11-25).
+_PARCEL_RE = re.compile(r"(?:([가-힣]+[읍면])\s+)?([가-힣]+(?:동|리|가))\s+(산\s*)?(\d+)(?:-(\d+))?")
 
 
 def parcel_key(normalized_address: str) -> tuple[str, str] | None:
@@ -270,9 +276,20 @@ def parcel_key(normalized_address: str) -> tuple[str, str] | None:
     match = _PARCEL_RE.search(str(normalized_address or ""))
     if not match:
         return None
-    동, 산, 본번, 부번 = match.groups()
+    읍면, 동, 산, 본번, 부번 = match.groups()
     지번 = ("산 " if 산 else "") + 본번 + (f"-{부번}" if 부번 else "")
-    return 동, 지번
+    return (f"{읍면} {동}" if 읍면 else 동), 지번
+
+
+def _same_dong(umd: Any, 동: str) -> bool:
+    """국토부 `umdNm` 과 우리 법정동이 같은 곳인가. 동이면 '가산동', 읍·면이면 '양평읍 양근리'.
+
+    리 이름은 한 군 안에서 면마다 겹친다(신촌리·신흥리…). 그래서 둘 다 읍·면을 갖고 있으면
+    읍·면까지 대고, 한쪽이 읍·면 없이 '양근리' 만 줄 때만 리끼리 댄다."""
+    a, b = _text(umd).split(), str(동 or "").split()
+    if not a or not b:
+        return False
+    return a == b or ((len(a) == 1 or len(b) == 1) and a[-1] == b[-1])
 
 
 def _parcel_matches(row: dict[str, Any], parcel: tuple[str, str] | None) -> bool:
@@ -280,7 +297,7 @@ def _parcel_matches(row: dict[str, Any], parcel: tuple[str, str] | None) -> bool
         return False
     동, 지번 = parcel
     # 지번만 대면 안 된다. 같은 시군구 안에 같은 지번이 동마다 있다.
-    return (_text(row.get("umdNm")) == 동
+    return (_same_dong(row.get("umdNm"), 동)
             and _text(row.get("jibun")).replace(" ", "") == 지번.replace(" ", ""))
 
 
