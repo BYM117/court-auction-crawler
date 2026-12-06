@@ -83,6 +83,12 @@ CASE_RENDERED_MARKER = "사건기본내역"
 # 단위다 — 같은 쿠키는 계속 막히고 새 쿠키는 같은 IP 에서 곧바로 된다(2026-10-02 탐침).
 # 9월 내내 이 창을 못 읽어 '받아둔 사건을 없다고 함' 으로만 기록됐다.
 COURT_BLOCK_MARKER = "비정상적인 접속"
+
+
+class DocumentUnavailable(Exception):
+    """문서 창 대신 법원 알림창(WebSquare messagebox)이 떴다. 메시지는 그 문구."""
+
+
 DATA_URI_RE = re.compile(r"^data:(?P<mime>[^;,]+)(?:;charset=[^;,]+)?;base64,(?P<data>.+)$", re.S)
 # 감정평가서는 뺐다(2026-09-30). 본문은 한국감정평가사협회 서버에 있어 받을 수 없고(G06),
 # 버튼을 누르면 협회 뷰어를 불러 하루 약 2,800번 협회 서버를 두드렸다. 화면에 쓰는 감정평가
@@ -1034,6 +1040,17 @@ class CourtAuctionDetailCrawler:
                         next_retry_at="" if has_content else retry_after(hours=12),
                     )
                     result["collected" if has_content else "pending"] += 1
+            except DocumentUnavailable as exc:
+                # 법원이 '없다' 고 답한 것이다(현황조사서는 지목·건물·선박에만 있다, 함정 ⑦). 12시간마다 다시 묻지 않고
+                # 이번 기일이 지난 뒤(유찰이면 새 기일 창)에 한 번만 다시 본다 — lead_days=-1 이 '기일 다음날'.
+                # 문구는 error 에 남겨 감사한다(11-25: 활성 199건이 시간 초과로 적혀 최다 79번 다시 물었다).
+                self.store.save_document_status(
+                    target["item_key"],
+                    document_type,
+                    status="unavailable",
+                    error=f"법원 알림창: {exc}"[:500],
+                    next_retry_at=document_next_retry(target.get("sale_date", ""), -1) or retry_after(days=7),
+                )
             except Exception as exc:
                 self.store.save_document_status(
                     target["item_key"],
@@ -1134,6 +1151,14 @@ class CourtAuctionDetailCrawler:
                     }
             return metadata
         finally:
+            # 조사서 창 대신(또는 그 위에) 법원 알림창이 뜨면 '닫기' 가 아니라 '확인' 으로 닫힌다. 전에는 그걸 못 닫아
+            # 아래 닫힘 대기가 시간 초과로 끝났고, 그 문구는 버려졌다. 문구는 textarea 의 value 에 있다(logs/blocks 실물).
+            message = ""
+            box = page.locator("[role='dialog'].messagebox:visible").last
+            if await box.count():
+                message = (await box.locator("textarea").first.input_value()).strip() or "문구 못 읽음"
+                await box.locator("input[value='확인']:visible").first.click()
+                await box.wait_for(state="hidden", timeout=10_000)
             close_buttons = dialog.locator("input[value='닫기'], button:has-text('닫기')")
             for index in range(await close_buttons.count()):
                 candidate = close_buttons.nth(index)
@@ -1141,6 +1166,10 @@ class CourtAuctionDetailCrawler:
                     await candidate.click()
                     break
             await dialog.wait_for(state="hidden", timeout=10_000)
+            if COURT_BLOCK_MARKER in message:  # 차단은 '없음' 이 아니다 — 평소처럼 12시간 뒤 다시
+                raise RuntimeError(f"법원 알림창: {message}")
+            if message:
+                raise DocumentUnavailable(message)
 
     async def _download_document(
         self,

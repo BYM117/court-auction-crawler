@@ -517,3 +517,89 @@ class 요항표추출Test(unittest.TestCase):
                 return 뒤 if len(뒤) > 80 else ""
         후보 = [글 for 글 in 평문 if "위치 및 주위환경" in 글]
         return min(후보, key=len) if 후보 else ""
+
+
+class FakeMessageBoxPage:
+    """현황조사서 버튼을 누르면 조사서 창 대신 법원 알림창(messagebox, '확인' 버튼)만 뜨는 화면."""
+
+    url = "https://www.courtauction.go.kr/pgj/index.on"
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        self.box_open = False
+
+    def locator(self, selector: str) -> "FakeBoxLocator":
+        kind = "button" if "현황조사서" in selector else "box" if "dialog" in selector else "none"
+        return FakeBoxLocator(self, kind)
+
+    async def wait_for_timeout(self, _ms: int) -> None:
+        pass
+
+
+class FakeBoxLocator:
+    def __init__(self, page: FakeMessageBoxPage, kind: str) -> None:
+        self.page, self.kind = page, kind
+
+    first = last = property(lambda self: self)
+
+    def nth(self, _index: int) -> "FakeBoxLocator":
+        return self
+
+    def locator(self, selector: str) -> "FakeBoxLocator":
+        kind = "textarea" if selector == "textarea" else "confirm" if "확인" in selector else "none"
+        return FakeBoxLocator(self.page, kind if self.kind == "box" else "none")
+
+    async def count(self) -> int:
+        return 1 if self.kind == "button" else int(self.page.box_open and self.kind != "none")
+
+    async def is_visible(self) -> bool:
+        return True
+
+    async def is_enabled(self) -> bool:
+        return True
+
+    async def click(self) -> None:
+        self.page.box_open = self.kind == "button"
+
+    async def wait_for(self, *, state: str, timeout: int = 0) -> None:
+        if self.kind == "none" or self.page.box_open != (state == "visible"):
+            raise PlaywrightTimeoutError(f"Timeout {timeout}ms exceeded ({self.kind} {state})")
+
+    async def evaluate(self, _script: str) -> list:
+        return []
+
+    async def inner_text(self) -> str:
+        return "오류\n확인"
+
+    async def input_value(self) -> str:
+        return self.page.message
+
+
+class SurveyMessageBoxTests(unittest.IsolatedAsyncioTestCase):
+    """현황조사서 대신 법원 알림창이 뜨면 '없음'(unavailable)으로 적고 이번 기일 안에는 다시 묻지 않는다.
+    전에는 알림창을 못 닫아 시간 초과로 적혀 12시간마다 다시 물었다(2026-11-25, 최다 79번)."""
+
+    async def _collect(self, message: str) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AuctionStore(Path(tmp) / "auction.sqlite3")
+            store.save_document_status("k1", "매각물건명세서", status="collected")
+            crawler = CourtAuctionDetailCrawler.__new__(CourtAuctionDetailCrawler)
+            crawler.store = store
+            sale = (date.today() + timedelta(days=5)).strftime("%Y.%m.%d")
+            page = FakeMessageBoxPage(message)
+            await crawler._collect_item_documents(page, {"item_key": "k1", "category": "아파트", "sale_date": sale})
+            self.assertFalse(page.box_open, "알림창을 닫아야 다음 물건으로 넘어간다")
+            with store.connect() as conn:
+                return dict(conn.execute(
+                    "SELECT * FROM auction_documents WHERE item_key = 'k1' AND document_type = '현황조사서'").fetchone())
+
+    async def test_message_box_is_recorded_as_unavailable_until_after_sale(self):
+        row = await self._collect("현황조사서가 없습니다.")  # 예시 문구 — 실제 문구는 아직 모른다(error 로 모은다)
+        self.assertEqual(row["status"], "unavailable")
+        self.assertIn("현황조사서가 없습니다.", row["error"])
+        self.assertGreater(row["next_retry_at"][:10], (date.today() + timedelta(days=5)).isoformat())
+
+    async def test_block_message_stays_retryable(self):
+        row = await self._collect("해당 IP는 비정상적인 접속으로 보안정책에의하여 차단되었습니다.")
+        self.assertEqual(row["status"], "pending")
+        self.assertIn("비정상적인 접속", row["error"])
