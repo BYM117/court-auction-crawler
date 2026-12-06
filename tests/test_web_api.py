@@ -261,7 +261,9 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(payload["screening"]["reasons"], [])
         self.assertEqual(set(payload["screening"]), {"score", "risk_level", "flags", "reasons"})
         self.assertIn("raw", payload)
-        self.assertIn("events", payload)
+        # 지난 목록행 원문(old_json·new_json)은 가리지 않은 실명이 남아 내보내지 않는다.
+        self.assertTrue(payload["events"])
+        self.assertEqual({k for e in payload["events"] for k in e}, {"event_type", "created_at"})
         self.assertEqual(payload["detail_collection"]["status"], "collected")
         self.assertEqual(payload["documents"][0]["document_type"], "매각물건명세서")
         self.assertEqual(payload["assets"][0]["url"], "/api/v1/assets/1")

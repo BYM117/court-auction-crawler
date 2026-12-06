@@ -1004,6 +1004,34 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(revived["is_active"])
         self.assertEqual(revived["sale_date"], "2026.08.20")
 
+    def test_active_flip_makes_item_a_push_candidate(self):
+        # 종결해도 updated_at 이 그대로라 R2 에 'is_active: true' 로 남았고, 웹이 실명을 안 가렸다
+        # (2026-11-25 실측 9,400건). 되살아날 때도 같은 길이다.
+        item = AuctionItem({"사건번호": "부산지방법원 2025타경889", "물건번호": "1",
+                            "매각기일": "2026.06.01", "진행상태": "유찰 1회"})
+        key = "auction:부산지방법원:2025타경889:1"
+        self.store.upsert_items([item])
+
+        def pushed_long_ago():
+            with self.store.connect() as conn:
+                conn.execute("UPDATE auction_items SET updated_at = '2000-01-01T00:00:00+00:00'")
+                conn.execute("INSERT OR REPLACE INTO web_sync(kind, ref, hash, pushed_at) "
+                             "VALUES('item', ?, 'h', '2001-01-01T00:00:00+00:00')", (key,))
+            self.assertEqual(self.store.pending_item_pushes(limit=0), [])
+
+        pushed_long_ago()
+        self.store.apply_lifecycle(now="2026-07-06T00:00:00+00:00")
+        self.assertEqual([r["item_key"] for r in self.store.pending_item_pushes(limit=0)], [key])
+
+        pushed_long_ago()
+        self.store.upsert_items([item])  # 내용 그대로, 활성만 0→1
+        self.assertTrue(self.store.get_item(key)["is_active"])
+        self.assertEqual([r["item_key"] for r in self.store.pending_item_pushes(limit=0)], [key])
+
+        pushed_long_ago()
+        self.store.upsert_items([item])  # 활성 그대로면 후보로 만들지 않는다
+        self.assertEqual(self.store.pending_item_pushes(limit=0), [])
+
     def test_list_missing_coordinates_respects_retry_policy(self):
         self.store.upsert_items(
             [
