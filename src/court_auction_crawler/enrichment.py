@@ -1363,7 +1363,10 @@ def public_auction_detail(item: dict[str, Any]) -> dict[str, Any]:
             "building": item.get("building") or {},
             "land_use": item.get("land_use") or {},
             "transactions": item.get("transactions") or {},
-            "events": item.get("events", []),
+            # 이벤트의 old_json·new_json 은 지난 목록행 원문이라 가리지 않은 실명이 남는다.
+            # 화면(web_static, 웹 저장소)은 종류·시각만 쓴다.
+            "events": [{"event_type": e.get("event_type", ""), "created_at": e.get("created_at", "")}
+                       for e in item.get("events", [])],
             "sale_results": build_sale_results(item.get("sale_results", [])),
             "detail_collection": {
                 "status": item.get("detail_status", "pending"),

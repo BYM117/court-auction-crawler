@@ -816,14 +816,18 @@ class AuctionStore:
                     )
                     result.updated += 1
                 else:
+                    # 활성이 뒤집힐 때만 updated_at 을 올린다 — 그래야 R2 의 is_active 가 따라간다.
+                    # 매번 올리면 본 물건 전부가 푸시 후보가 된다.
                     conn.execute(
                         """
                         UPDATE auction_items
                            SET last_seen_at = ?, next_check_at = ?, is_active = ?,
-                               crawl_priority = ?, crawl_fail_count = 0
+                               crawl_priority = ?, crawl_fail_count = 0,
+                               updated_at = CASE WHEN is_active != ? THEN ? ELSE updated_at END
                          WHERE item_key = ?
                         """,
-                        (now, next_check_at, 1 if active else 0, crawl_priority, item_key),
+                        (now, next_check_at, 1 if active else 0, crawl_priority,
+                         1 if active else 0, now, item_key),
                     )
                     result.unchanged += 1
         return result
@@ -2320,13 +2324,15 @@ class AuctionStore:
                 """,
                 (now_text, grace_cutoff, unseen_cutoff, unseen_future_cutoff),
             )
+            # updated_at 을 같이 올려야 웹 푸시 후보가 된다. 안 올려 R2 에 'is_active: true' 로
+            # 남은 종결 물건은 웹이 실명을 가리지 않았다(2026-11-25 실측 9,400건).
             cursor = conn.execute(
                 f"""
                 UPDATE auction_items
-                   SET is_active = 0, crawl_priority = -100, next_check_at = ?
+                   SET is_active = 0, crawl_priority = -100, next_check_at = ?, updated_at = ?
                  WHERE {expired_clause}
                 """,
-                (next_check, grace_cutoff, unseen_cutoff, unseen_future_cutoff),
+                (next_check, now_text, grace_cutoff, unseen_cutoff, unseen_future_cutoff),
             )
             deactivated = cursor.rowcount
         return {"checked": checked, "deactivated": deactivated}
