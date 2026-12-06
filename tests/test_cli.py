@@ -265,3 +265,23 @@ class 자정넘김창Test(unittest.TestCase):
     def test_창이_없으면_그대로_둔다(self):
         got = self._고침()
         self.assertIsNone(got.current_start_date)
+
+
+class 목록0건회차Test(unittest.TestCase):
+    """검색 화면이 안 열려 목록 0건인 회차가 '성공' 으로 끝나던 것(10-18·11-15 02:30 점검)."""
+
+    def test_목록_0건이면_실패로_올리고_뒤를_건너뛴다(self):
+        from court_auction_crawler import cli
+        from court_auction_crawler.models import SearchOptions
+
+        store = mock.MagicMock()
+        with mock.patch.object(cli, "collect_all_sync", return_value=[]), \
+                mock.patch.object(cli, "run_result_cycle") as results, \
+                mock.patch.object(cli, "run_popularity_cycle"), \
+                mock.patch.object(cli, "run_enrich_land_use", return_value={"no_key": True}), \
+                mock.patch.object(cli, "run_enrich_rights"), \
+                mock.patch.object(cli, "format_rights_result", return_value=""):
+            with self.assertRaises(RuntimeError):
+                cli.run_collect_cycle(store, SearchOptions(), geocode_limit=0, price_limit=0)
+        results.assert_not_called()
+        store.apply_lifecycle.assert_not_called()
