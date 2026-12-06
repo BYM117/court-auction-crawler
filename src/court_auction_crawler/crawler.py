@@ -26,6 +26,10 @@ COURT_POPULAR_INTEREST_URL = "https://www.courtauction.go.kr/pgj/index.on?w2xPat
 # 이만큼 연속으로 0건이 나오면 목록이 정말 비었다기보다 창이 망가진 쪽을 의심한다.
 # 작은 지원은 실제로 0건인 곳이 드물게 있어 1~2로 두면 헛되이 창을 다시 띄운다.
 EMPTY_STREAK_LIMIT = 3
+# 매각결과 화면(법원 단위)은 그 주에 기일이 없던 법원이 정상적으로 비어 붙어 나온다.
+# 실측(11-06~12-05 회차): 김천·상주·의성·영덕 4곳이 거의 매 회차 연속 0건이고 가끔 5~6곳,
+# 망가진 회차는 26~52곳이 끝까지 0건이었다. 3이면 평소 회차마다 헛되이 창을 다시 띄운다.
+RESULT_EMPTY_STREAK_LIMIT = 5
 
 RESULTS_TOKEN_JS = """
 () => {
@@ -139,6 +143,8 @@ POPULAR_INTEREST_SEARCH = SearchPageConfig(
 class CourtAuctionCrawler:
     def __init__(self, options: SearchOptions) -> None:
         self.options = options
+        # 마지막 `_collect_result_pages` 가 끝까지 못 넘긴 것으로 보이면 True(진행 표시 건수 부족·페이지 넘김 실패).
+        self.truncated = False
 
     async def collect(self) -> list[AuctionItem]:
         _prefer_local_browser_cache()
@@ -220,6 +226,19 @@ class CourtAuctionCrawler:
                 # 전에는 세 번째 구간만 다시 쳐서 앞의 둘은 0건으로 남았다(10-28 01:52 마산 277·진주 413 → 0).
                 if partition_items:
                     empty_run = []
+                    # 끝까지 못 넘기고 끝난 구간은 새 창에서 **한 번만** 다시 쳐 많은 쪽을 쓴다.
+                    # 전에는 경고만 찍고 받아들였다(11월 진행 36번, 11-30 118/1,076 · 예정은 경고도 없이 11-25 전주 69 vs 361).
+                    if self.truncated:
+                        print(f"  !! 끝까지 못 넘김 — 새 창에서 한 번 더: {config.label} {partition.label()}")
+                        page = await self._restart_page(browser, page)
+                        try:
+                            retry_items = await self._collect_partition(page, partition, config)
+                        except Exception as exc:
+                            print(f"  !! 재시도 실패: {config.label} {partition.label()} - {exc}")
+                            retry_items = []
+                        if len(retry_items) > len(partition_items):
+                            print(f"  -> 재시도로 되찾음: {len(partition_items)} -> {len(retry_items)}건")
+                            partition_items = retry_items
                 else:
                     empty_run.append((config, partition))
                     if len(empty_run) >= EMPTY_STREAK_LIMIT:
@@ -394,19 +413,45 @@ class CourtAuctionCrawler:
             await page.goto(COURT_AUCTION_URL, wait_until="domcontentloaded")
             await self._open_search_page(page, config, force=True)
             courts = self._filter_courts(await self._get_court_options(page, config.court_selector))
-            for index, court in enumerate(courts, start=1):
-                print(f"[{index}/{len(courts)}] {config.label} {court} 수집 중")
+
+            async def fetch(court: str) -> list[AuctionItem] | None:
                 try:
                     await self._open_search_page(page, config, force=True)
                     await self._select_court(page, court, config.court_selector)
                     await self._click_search(page, config)
-                    items = await self._collect_result_pages(page, config)
+                    return await self._collect_result_pages(page, config)
                 except Exception as exc:
                     print(f"  !! {config.label} 수집 실패: {court} - {exc}")
-                    continue
+                    return None
+
+            def keep(court: str, items: list[AuctionItem]) -> None:
                 if on_court:
                     on_court(court, items)
                 collected.extend(items)
+
+            # collect_all 과 같은 방어다. 창이 망가지면 남은 법원이 전부 조용히 0건이 된다
+            # (11-09 49곳 · 11-17 49곳 · 11-21 53곳, 평소 10~19곳). 연속 0건이 임계치에 닿으면
+            # 새 창으로 갈아타고 그 법원들을 **한 번씩만** 다시 친다.
+            empty_run: list[str] = []
+            for index, court in enumerate(courts, start=1):
+                print(f"[{index}/{len(courts)}] {config.label} {court} 수집 중")
+                items = await fetch(court)
+                if items:
+                    empty_run = []
+                    keep(court, items)
+                    continue
+                if items is not None:
+                    keep(court, items)
+                empty_run.append(court)
+                if len(empty_run) >= RESULT_EMPTY_STREAK_LIMIT:
+                    print(f"  !! 연속 {len(empty_run)}법원 0건 — 창을 새로 띄우고 재시도")
+                    page = await self._restart_page(browser, page)
+                    retry, empty_run = empty_run, []
+                    for retry_court in retry:
+                        retry_items = await fetch(retry_court)
+                        if retry_items:
+                            print(f"  -> 재시도로 되찾음: {config.label} {retry_court}")
+                            keep(retry_court, retry_items)
             await browser.close()
         return collected
 
@@ -553,6 +598,7 @@ class CourtAuctionCrawler:
         # 페이저가 끝날 때까지 훑는다.
         counts_items = config.mode == "current"
         pages_walked = 0
+        self.truncated = False
 
         for page_number in range(1, self.options.max_pages + 1):
             pages_walked = page_number
@@ -576,9 +622,15 @@ class CourtAuctionCrawler:
 
         if pages_walked >= self.options.max_pages:
             print(f"  !! 페이지 상한({self.options.max_pages})에 걸려 뒷부분을 못 봤을 수 있음 (물건 {len(items)}건)")
-        elif counts_items and total_count is not None and items:
+            return items
+        if self.truncated:
+            # `_go_next_page` 가 세웠다 — 다음 번호가 페이저에 있는데 넘어가지 않았다.
+            # 예정 화면은 '총 N건' 을 기준으로 못 쓰므로(함정 ③) 이것이 잘림을 아는 유일한 신호다.
+            print(f"  !! 페이지 넘김 실패: {pages_walked + 1}페이지가 있는데 안 넘어감 (물건 {len(items)}건)")
+        if counts_items and total_count is not None and items:
             shortfall = total_count - len(items)
             if shortfall > max(3, int(total_count * 0.05)):
+                self.truncated = True
                 print(
                     f"  !! 수집 부족 의심: 사이트 표시 {total_count}건 중 "
                     f"{len(items)}건 수집 ({pages_walked}페이지 순회)"
@@ -833,6 +885,9 @@ class CourtAuctionCrawler:
         # 엉뚱한 요소를 집어 수집이 90건(10건×9페이지)에서 잘리는 원인이었다.
         token = await self._results_token(page)
         clicked = False
+        # 다음 번호 링크가 페이저에 있으면 그 페이지는 **있다**. 그런데도 못 넘기면 끝이 아니라 잘린 것이다.
+        # (블록 화살표는 마지막 블록에도 보일 수 있어 이 판단에 쓰지 않는다)
+        numbered = False
         try:
             # 페이지 링크는 진행/예정 화면 공통으로 ..._page_N 아이디를 쓴다.
             link = page.locator(f'.w2pageList a[id$="_page_{current_page + 1}"]:visible').first
@@ -841,6 +896,7 @@ class CourtAuctionCrawler:
                     f'.w2pageList a.w2pageList_control_label:text-is("{current_page + 1}")'
                 ).first
             if await link.count():
+                numbered = True
                 await link.scroll_into_view_if_needed(timeout=3_000)
                 await link.click(timeout=5_000)
                 clicked = True
@@ -854,12 +910,14 @@ class CourtAuctionCrawler:
                     await next_block.click(timeout=5_000)
                     clicked = True
         except Exception:
+            self.truncated = numbered
             return False
         if not clicked:
             return False
         await self._wait_for_results_change(page, token, timeout_ms=10_000)
         if await self._results_token(page) == token:
-            # 클릭했지만 내용이 그대로면 마지막 페이지다.
+            # 클릭했지만 내용이 그대로면 마지막 페이지다 — 번호 링크를 누른 것이 아니라면.
+            self.truncated = numbered
             return False
         await page.wait_for_timeout(int(self.options.delay * 1000))
         return True

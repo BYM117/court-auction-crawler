@@ -852,6 +852,11 @@ def run_collect_cycle(
         f"{len(items)}개 물건 수집 완료: "
         f"신규 {totals['inserted']}개, 변경 {totals['updated']}개, 동일 {totals['unchanged']}개"
     )
+    if not items:
+        # 검색 화면이 안 열린 회차(셋째 일요일 02:30 점검 — 10-18·11-15)가 0건으로 '성공' 하고 있었다.
+        # 실패로 올려 collect-loop 의 '출발 직후 실패 → 10분 뒤 한 번 더' 를 타게 한다.
+        # 매각결과·보강·생명주기도 건너뛴다(사이트가 죽었으니 매각결과는 헛걸음이다).
+        raise RuntimeError("목록 0건 — 검색 화면이 안 열린 것으로 본다(사이트 점검·장애 의심)")
     # 커버리지 감시는 완주한 전체 수집(예정 윈도우가 넓은 실행)끼리만 비교해야 의미가 있다.
     scheduled_span = 0
     if options.scheduled_start_date and options.scheduled_end_date:
